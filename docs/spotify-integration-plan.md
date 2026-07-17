@@ -98,15 +98,18 @@ A Spotify source follows the same shape, split into two layers:
   artists, and search — all compile and are callable, but **nothing in the UI invokes them yet**.
   To actually use it: create an app at developer.spotify.com/dashboard with redirect URI
   `http://127.0.0.1:8917/callback`, then pass its Client ID to `SpotifyManager.shared.login(clientId:)`.
-- Branch `spotify-source` exists **only locally** — **not yet pushed** to `origin`
-  (`dennis-vanstrien/nullplayer`).
+- Branch `spotify-source` pushed to `origin` (`dennis-vanstrien/nullplayer`) with tracking set up.
+- Commit `ca8e718` — **UI wiring (step 2, done)**: Spotify is now a `ModernBrowserSource` case in
+  the modern library browser (source menu entry gated on stored credentials, playlists / saved
+  tracks / followed artists / search browsing, refresh, expand via `Task.detached`), plus a
+  Libraries ▸ Spotify menu in `ContextMenuBuilder` (connect / status / show in browser / refresh /
+  sign out) and a `showSpotifyLinkSheet()` Client-ID prompt in `WindowManager`. Playback attempts
+  show a "not available yet" notice instead of playing. Modern UI only; classic UI untouched.
 
 ## What's next (in the order they were proposed, pick up here)
 
-1. **Push the branch**: `git push -u origin spotify-source` — not yet done.
-2. **UI wiring**: hook `SpotifyManager` into the library browser / source list (following the
-   Plex/Jellyfin/Emby/Subsonic pattern noted above) so login + playlists actually appear and are
-   usable in the running app. Currently the code compiles but nothing in the UI calls it.
+1. ~~**Push the branch**~~ — done (`origin/spotify-source`).
+2. ~~**UI wiring**~~ — done (commit `ca8e718`, see above).
 3. **Playback (the big piece)**: build/bundle a `librespot`-based Rust helper (same architecture as
    `michaelherger/spotty`) that NullPlayer spawns as a subprocess, sends "play
    `spotify:track:...`" over a local pipe, and reads back raw PCM into the existing
