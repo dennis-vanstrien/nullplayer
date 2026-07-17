@@ -246,6 +246,29 @@ class KeychainHelper {
         delete(forKey: EmbyKeys.embyServers)
     }
 
+    // MARK: - Spotify Account Credentials
+
+    private enum SpotifyKeys {
+        static let spotifyAccount = "spotify_account"
+    }
+
+    /// Store the linked Spotify account credentials
+    func setSpotifyAccount(_ account: SpotifyAccountCredentials) -> Bool {
+        guard let data = try? JSONEncoder().encode(account) else { return false }
+        return setData(data, forKey: SpotifyKeys.spotifyAccount)
+    }
+
+    /// Retrieve the linked Spotify account credentials
+    func getSpotifyAccount() -> SpotifyAccountCredentials? {
+        guard let data = getData(forKey: SpotifyKeys.spotifyAccount) else { return nil }
+        return try? JSONDecoder().decode(SpotifyAccountCredentials.self, from: data)
+    }
+
+    /// Delete the Spotify account credentials
+    func clearSpotifyCredentials() {
+        delete(forKey: SpotifyKeys.spotifyAccount)
+    }
+
     // MARK: - Generic Keychain Operations
     
     private func setString(_ value: String, forKey key: String) -> Bool {
