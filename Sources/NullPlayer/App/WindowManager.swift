@@ -1762,6 +1762,25 @@ class WindowManager {
 
     // MARK: - Spotify
 
+    /// NSTextField that supports Cmd+V/C/X/A/Z even though the app has no
+    /// Edit menu (key equivalents normally route through the main menu).
+    private final class EditableTextField: NSTextField {
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard event.type == .keyDown,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
+                return super.performKeyEquivalent(with: event)
+            }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
+            case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+            case "x": return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
+            case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
+            case "z": return NSApp.sendAction(Selector(("undo:")), to: nil, from: self)
+            default: return super.performKeyEquivalent(with: event)
+            }
+        }
+    }
+
     /// Show the Spotify account connect dialog (asks for a Client ID, then
     /// runs the OAuth PKCE flow in the default browser).
     func showSpotifyLinkSheet() {
@@ -1769,7 +1788,7 @@ class WindowManager {
         alert.messageText = "Connect Spotify Account"
         alert.informativeText = "Enter the Client ID of your Spotify Developer Dashboard app.\n\nThe app must have the redirect URI http://127.0.0.1:8917/callback registered. Your default browser will open to authorize access.\n\nNote: Spotify support is browsing-only for now \u{2014} playback is not available yet."
         alert.alertStyle = .informational
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        let field = EditableTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         field.placeholderString = "Spotify Client ID"
         field.stringValue = KeychainHelper.shared.getSpotifyAccount()?.clientId ?? ""
         alert.accessoryView = field
