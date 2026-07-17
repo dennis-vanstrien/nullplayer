@@ -1779,7 +1779,58 @@ class ContextMenuBuilder {
         librariesMenu.addItem(buildJellyfinMenuItem())
         librariesMenu.addItem(buildEmbyMenuItem())
         librariesMenu.addItem(buildYouTubeMenuItem())
+        librariesMenu.addItem(buildSpotifyMenuItem())
         return librariesMenu
+    }
+
+    // MARK: - Spotify Submenu
+
+    private static func buildSpotifyMenuItem() -> NSMenuItem {
+        let spotifyItem = NSMenuItem(title: "Spotify", action: nil, keyEquivalent: "")
+        let spotifyMenu = NSMenu()
+        spotifyMenu.autoenablesItems = false
+
+        if SpotifyManager.shared.hasStoredCredentials {
+            // Connection status
+            if let account = SpotifyManager.shared.account {
+                let statusItem = NSMenuItem(title: "\u{2713} Connected as \(account.displayName)", action: nil, keyEquivalent: "")
+                statusItem.isEnabled = false
+                spotifyMenu.addItem(statusItem)
+            } else {
+                let statusTitle: String
+                switch SpotifyManager.shared.connectionState {
+                case .connecting: statusTitle = "Connecting..."
+                case .error: statusTitle = "\u{26a0} Connection Error"
+                default: statusTitle = "Not Connected"
+                }
+                let statusItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
+                statusItem.isEnabled = false
+                spotifyMenu.addItem(statusItem)
+            }
+
+            spotifyMenu.addItem(NSMenuItem.separator())
+
+            let showItem = NSMenuItem(title: "Show in Library Browser", action: #selector(MenuActions.showSpotifyInBrowser), keyEquivalent: "")
+            showItem.target = MenuActions.shared
+            spotifyMenu.addItem(showItem)
+
+            let refreshItem = NSMenuItem(title: "Refresh Library", action: #selector(MenuActions.refreshSpotifyLibrary), keyEquivalent: "")
+            refreshItem.target = MenuActions.shared
+            spotifyMenu.addItem(refreshItem)
+
+            spotifyMenu.addItem(NSMenuItem.separator())
+
+            let signOutItem = NSMenuItem(title: "Sign Out", action: #selector(MenuActions.signOutSpotify), keyEquivalent: "")
+            signOutItem.target = MenuActions.shared
+            spotifyMenu.addItem(signOutItem)
+        } else {
+            let connectItem = NSMenuItem(title: "Connect Spotify Account...", action: #selector(MenuActions.connectSpotifyAccount), keyEquivalent: "")
+            connectItem.target = MenuActions.shared
+            spotifyMenu.addItem(connectItem)
+        }
+
+        spotifyItem.submenu = spotifyMenu
+        return spotifyItem
     }
 
     // MARK: - Local Library Submenu
@@ -4955,6 +5006,31 @@ class MenuActions: NSObject {
         }
     }
     
+    // MARK: - Spotify
+
+    @objc func connectSpotifyAccount() {
+        WindowManager.shared.showSpotifyLinkSheet()
+    }
+
+    @objc func refreshSpotifyLibrary() {
+        Task {
+            await SpotifyManager.shared.preloadLibraryContent()
+            NSLog("MenuActions: Spotify library refreshed")
+        }
+    }
+
+    @objc func showSpotifyInBrowser() {
+        WindowManager.shared.showPlexBrowser()
+        NotificationCenter.default.post(
+            name: NSNotification.Name("SetBrowserSource"),
+            object: "spotify"
+        )
+    }
+
+    @objc func signOutSpotify() {
+        SpotifyManager.shared.logout()
+    }
+
     // MARK: - Subsonic
     
     @objc func addSubsonicServer() {

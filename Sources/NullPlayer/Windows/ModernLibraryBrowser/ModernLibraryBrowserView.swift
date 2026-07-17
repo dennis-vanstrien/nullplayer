@@ -30,6 +30,7 @@ enum ModernBrowserSource: Equatable, Codable {
     case emby(serverId: String)
     case radio
     case youtube
+    case spotify
 
     var displayName: String {
         switch self {
@@ -56,6 +57,11 @@ enum ModernBrowserSource: Equatable, Codable {
             return "EMBY"
         case .radio: return "INTERNET RADIO"
         case .youtube: return "YOUTUBE"
+        case .spotify:
+            if let account = SpotifyManager.shared.account {
+                return "SPOTIFY: \(account.displayName)"
+            }
+            return "SPOTIFY"
         }
     }
 
@@ -84,6 +90,7 @@ enum ModernBrowserSource: Equatable, Codable {
             return "Emby"
         case .radio: return "Radio"
         case .youtube: return "YouTube"
+        case .spotify: return "Spotify"
         }
     }
 
@@ -93,10 +100,11 @@ enum ModernBrowserSource: Equatable, Codable {
     var isPlex: Bool { if case .plex = self { return true }; return false }
     var isRadio: Bool { if case .radio = self { return true }; return false }
     var isYouTube: Bool { if case .youtube = self { return true }; return false }
+    var isSpotify: Bool { if case .spotify = self { return true }; return false }
     /// YouTube reuses the Internet Radio tab's UI to list its channels/videos.
     var usesRadioTab: Bool { isRadio || isYouTube }
     var isRemote: Bool {
-        switch self { case .local, .radio, .youtube: return false; case .plex, .subsonic, .jellyfin, .emby: return true }
+        switch self { case .local, .radio, .youtube: return false; case .plex, .subsonic, .jellyfin, .emby, .spotify: return true }
     }
 
     private static let userDefaultsKey = "BrowserSource"
@@ -329,6 +337,7 @@ class ModernLibraryBrowserView: NSView {
     private var expandedSubsonicArtists: Set<String> = []
     private var expandedSubsonicAlbums: Set<String> = []
     private var expandedSubsonicPlaylists: Set<String> = []
+    private var expandedSpotifyPlaylists: Set<String> = []
     private var expandedPlexPlaylists: Set<String> = []
     private var expandedShows: Set<String> = []
     private var expandedSeasons: Set<String> = []
@@ -416,6 +425,13 @@ class ModernLibraryBrowserView: NSView {
     private var subsonicAlbumSongs: [String: [SubsonicSong]] = [:]
     private var subsonicLoadTask: Task<Void, Never>?
     private var subsonicExpandTask: Task<Void, Never>?
+    // Cached data - Spotify
+    private var cachedSpotifyPlaylists: [SpotifyPlaylist] = []
+    private var cachedSpotifyArtists: [SpotifyArtist] = []
+    private var spotifyPlaylistTracks: [String: [SpotifyTrack]] = [:]
+    private var spotifySearchResults: SpotifySearchResponseDTO?
+    private var spotifyLoadTask: Task<Void, Never>?
+    private var spotifyExpandTask: Task<Void, Never>?
     private var plexLoadTask: Task<Void, Never>?
     private var sourceConnectTask: Task<Void, Never>?
     
@@ -744,6 +760,8 @@ class ModernLibraryBrowserView: NSView {
                 currentSource = .radio
             case .youtube:
                 currentSource = .youtube
+            case .spotify:
+                currentSource = SpotifyManager.shared.hasStoredCredentials ? .spotify : .local
             }
         } else {
             if PlexManager.shared.isLinked, let firstServer = PlexManager.shared.servers.first {
@@ -813,6 +831,10 @@ class ModernLibraryBrowserView: NSView {
                                                name: EmbyManager.connectionStateDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(subsonicMusicFolderDidChange),
                                                name: SubsonicManager.musicFolderDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(spotifyAccountDidChange),
+                                               name: SpotifyManager.accountDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(spotifyContentDidPreload),
+                                               name: SpotifyManager.libraryContentDidPreloadNotification, object: nil)
         
         // External source selection (e.g. Subsonic/Jellyfin menu > Show in Library Browser)
         NotificationCenter.default.addObserver(self, selector: #selector(handleSetBrowserSource(_:)),
@@ -871,6 +893,7 @@ class ModernLibraryBrowserView: NSView {
         // strongly capture self, so an in-flight one would survive teardown without this.
         for task in [localFolderBuildTask,
                      subsonicLoadTask, subsonicExpandTask,
+                     spotifyLoadTask, spotifyExpandTask,
                      plexLoadTask, sourceConnectTask,
                      jellyfinLoadTask, jellyfinAlbumWarmTask, jellyfinExpandTask,
                      youtubeExpandTask, youtubeDownloadTask,
@@ -881,6 +904,7 @@ class ModernLibraryBrowserView: NSView {
         }
         localFolderBuildTask = nil
         subsonicLoadTask = nil; subsonicExpandTask = nil
+        spotifyLoadTask = nil; spotifyExpandTask = nil
         plexLoadTask = nil; sourceConnectTask = nil
         jellyfinLoadTask = nil; jellyfinAlbumWarmTask = nil; jellyfinExpandTask = nil
         youtubeExpandTask = nil; youtubeDownloadTask = nil
@@ -1768,6 +1792,33 @@ class ModernLibraryBrowserView: NSView {
                 let countWidth = countText.size(withAttributes: dataAttrs).width
                 let countX = visEndX - countWidth - 24 * m
                 drawText(countText, at: NSPoint(x: countX, y: textY), withAttributes: dataAttrs, context: context)
+            }
+
+        case .spotify:
+            if let account = SpotifyManager.shared.account {
+                let serverName = account.displayName
+                let maxServerWidth: CGFloat = 100 * m
+                let textH = font.pointSize + 4 * m
+
+                serverNameMaxWidth = maxServerWidth
+                serverNameTextWidth = (serverName as NSString).size(withAttributes: dataAttrs).width
+
+                drawScrollingText(serverName, startX: sourceNameStartX, textY: textY,
+                                  availableWidth: maxServerWidth, scrollOffset: serverNameScrollOffset,
+                                  textHeight: textH, attributes: dataAttrs, in: context)
+
+                // Item count (only in list mode)
+                if !isArtOnlyMode {
+                    let countText = "\(displayItems.count) items"
+                    let countWidth = countText.size(withAttributes: dataAttrs).width
+                    let countX = visEndX - countWidth - 24 * m
+                    drawText(countText, at: NSPoint(x: countX, y: textY), withAttributes: dataAttrs, context: context)
+                }
+            } else {
+                let linkText = "Connecting to Spotify..."
+                let linkWidth = linkText.size(withAttributes: prefixAttrs).width
+                let linkX = barRect.midX - linkWidth / 2
+                drawText(linkText, at: NSPoint(x: linkX, y: textY), withAttributes: prefixAttrs, context: context)
             }
         }
     }
@@ -4253,6 +4304,11 @@ class ModernLibraryBrowserView: NSView {
             let addZoneEnd = addZoneStart + 50 * m
             if relativeX >= addZoneStart && relativeX <= addZoneEnd { showYouTubeAddMenu(at: event) }
             else if relativeX < sourceZoneEnd { showSourceMenu(at: event) }
+        case .spotify:
+            let sourcePrefix = "Source: ".size(withAttributes: fontAttrs).width + 4 * m
+            let maxServerWidth: CGFloat = 100 * m
+            let serverZoneEnd = sourcePrefix + maxServerWidth
+            if relativeX < serverZoneEnd { showSourceMenu(at: event) }
         }
     }
 
@@ -4337,6 +4393,18 @@ class ModernLibraryBrowserView: NSView {
             Task { @MainActor [weak self] in
                 await EmbyManager.shared.preloadLibraryContent()
                 guard let self = self, case .emby = self.currentSource else { return }
+                self.refreshData()
+            }
+        case .spotify:
+            // Cancel any in-flight load task first to prevent race conditions
+            spotifyLoadTask?.cancel()
+            spotifyLoadTask = nil
+            SpotifyManager.shared.clearCachedContent()
+            // Show loading state immediately, then preload in parallel and refresh
+            isLoading = true; errorMessage = nil; displayItems = []; startLoadingAnimation(); needsDisplay = true
+            Task { @MainActor [weak self] in
+                await SpotifyManager.shared.preloadLibraryContent()
+                guard let self = self, case .spotify = self.currentSource else { return }
                 self.refreshData()
             }
         case .radio: break
@@ -4563,6 +4631,13 @@ class ModernLibraryBrowserView: NSView {
                 if case .emby(let id) = currentSource, id == server.id { item.state = .on }
                 menu.addItem(item)
             }
+        }
+        if SpotifyManager.shared.hasStoredCredentials {
+            menu.addItem(NSMenuItem.separator())
+            let spotifyItem = NSMenuItem(title: "🟢 Spotify", action: #selector(selectSpotifySource), keyEquivalent: "")
+            spotifyItem.target = self
+            if case .spotify = currentSource { spotifyItem.state = .on }
+            menu.addItem(spotifyItem)
         }
         let menuLocation = NSPoint(x: event.locationInWindow.x, y: event.locationInWindow.y - 5)
         menu.popUp(positioning: nil, at: menuLocation, in: window?.contentView)
@@ -5502,6 +5577,10 @@ class ModernLibraryBrowserView: NSView {
             playNextItem.target = self; playNextItem.representedObject = track; menu.addItem(playNextItem)
             let queueItem = NSMenuItem(title: "Add to Queue", action: #selector(contextMenuAddPlaylistTrackToQueue(_:)), keyEquivalent: "")
             queueItem.target = self; queueItem.representedObject = track; menu.addItem(queueItem)
+        case .spotifyPlaylist, .spotifyTrack, .spotifyArtist, .spotifyAlbum:
+            let noticeItem = NSMenuItem(title: "Spotify playback is not available yet", action: nil, keyEquivalent: "")
+            noticeItem.isEnabled = false
+            menu.addItem(noticeItem)
         case .header: return
         }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
@@ -5512,6 +5591,7 @@ class ModernLibraryBrowserView: NSView {
     @objc private func selectLocalSource() { currentSource = .local }
     @objc private func selectRadioSource() { currentSource = .radio }
     @objc private func selectYouTubeSource() { currentSource = .youtube }
+    @objc private func selectSpotifySource() { currentSource = .spotify }
 
     private func showYouTubeAddMenu(at event: NSEvent) {
         let menu = NSMenu()
@@ -7226,6 +7306,7 @@ class ModernLibraryBrowserView: NSView {
                 case .local: break
                 case .radio: self.currentSource = .radio; return
                 case .youtube: self.currentSource = .youtube; return
+                case .spotify: self.currentSource = .spotify; return
                 }
             }
             self.clearAllCachedData(); self.reloadData()
@@ -7235,6 +7316,25 @@ class ModernLibraryBrowserView: NSView {
     @objc private func plexContentDidPreload() {
         guard case .plex = currentSource else { return }
         reloadData()
+    }
+    
+    @objc private func spotifyAccountDidChange() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            guard case .spotify = self.currentSource else { return }
+            if SpotifyManager.shared.account == nil && !SpotifyManager.shared.hasStoredCredentials {
+                self.currentSource = .local
+            } else {
+                self.clearAllCachedData(); self.reloadData()
+            }
+        }
+    }
+    
+    @objc private func spotifyContentDidPreload() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, case .spotify = self.currentSource else { return }
+            self.reloadData()
+        }
     }
     
     @objc private func jellyfinMusicLibraryDidChange() {
@@ -7405,6 +7505,11 @@ class ModernLibraryBrowserView: NSView {
     }
     
     @objc private func handleSetBrowserSource(_ notification: Notification) {
+        // Spotify has no classic-mode BrowserSource case; the menu posts a plain string.
+        if let name = notification.object as? String, name == "spotify" {
+            currentSource = .spotify
+            return
+        }
         // Map from classic BrowserSource (posted by ContextMenuBuilder) to ModernBrowserSource
         guard let source = notification.object as? BrowserSource else { return }
         switch source {
@@ -7453,10 +7558,12 @@ class ModernLibraryBrowserView: NSView {
         jellyfinLoadTask?.cancel(); jellyfinLoadTask = nil
         embyLoadTask?.cancel(); embyLoadTask = nil
         radioLoadTask?.cancel(); radioLoadTask = nil
+        spotifyLoadTask?.cancel(); spotifyLoadTask = nil
         jellyfinAlbumWarmTask?.cancel(); jellyfinAlbumWarmTask = nil
         subsonicExpandTask?.cancel(); subsonicExpandTask = nil
         jellyfinExpandTask?.cancel(); jellyfinExpandTask = nil
         embyExpandTask?.cancel(); embyExpandTask = nil
+        spotifyExpandTask?.cancel(); spotifyExpandTask = nil
         return loadGeneration
     }
     
@@ -7535,6 +7642,9 @@ class ModernLibraryBrowserView: NSView {
         cachedEmbyMovies = []; cachedEmbyShows = []
         embyShowSeasons = [:]; embySeasonEpisodes = [:]
         expandedEmbyShows = []; expandedEmbySeasons = []
+        cachedSpotifyPlaylists = []; cachedSpotifyArtists = []
+        spotifyPlaylistTracks = [:]; spotifySearchResults = nil
+        expandedSpotifyPlaylists = []
         cachedRadioStations = []
         cachedRadioFolders = []
         searchResults = nil
@@ -8644,6 +8754,10 @@ class ModernLibraryBrowserView: NSView {
         cachedSubsonicArtists = []; cachedSubsonicAlbums = []; cachedSubsonicPlaylists = []
         subsonicArtistAlbums = [:]; subsonicPlaylistTracks = [:]; subsonicAlbumSongs = [:]
         expandedSubsonicArtists = []; expandedSubsonicAlbums = []; expandedSubsonicPlaylists = []
+        // Spotify caches
+        cachedSpotifyPlaylists = []; cachedSpotifyArtists = []
+        spotifyPlaylistTracks = [:]; spotifySearchResults = nil
+        expandedSpotifyPlaylists = []
         // Jellyfin caches
         cachedJellyfinArtists = []; cachedJellyfinAlbums = []; cachedJellyfinPlaylists = []
         jellyfinArtistAlbums = [:]; jellyfinPlaylistTracks = [:]; jellyfinAlbumSongs = [:]
@@ -8728,6 +8842,8 @@ class ModernLibraryBrowserView: NSView {
                 displayItems = []
             case .youtube:
                 displayItems = []
+            case .spotify:
+                displayItems = []
             }
             needsDisplay = true
             return
@@ -8744,6 +8860,8 @@ class ModernLibraryBrowserView: NSView {
             loadJellyfinData(serverId: serverId, generation: generation)
         case .emby(let serverId):
             loadEmbyData(serverId: serverId, generation: generation)
+        case .spotify:
+            loadSpotifyData(generation: generation)
         case .radio:
             break
         case .youtube:
@@ -9100,6 +9218,182 @@ class ModernLibraryBrowserView: NSView {
                 self.setLoadErrorIfActive(error.localizedDescription, generation: generation, source: expectedSource)
             }
         }
+    }
+
+    // MARK: - Spotify Data Loading
+
+    /// Pseudo-playlist id used for the user's "Liked Songs" collection.
+    private static let spotifySavedTracksId = "spotify:saved-tracks"
+
+    private func loadSpotifyData(generation: Int? = nil) {
+        let generation = generation ?? loadGeneration
+        let expectedSource = ModernBrowserSource.spotify
+        guard isLoadContextActive(generation, source: expectedSource) else { return }
+        isLoading = true; errorMessage = nil; startLoadingAnimation(); needsDisplay = true
+
+        let manager = SpotifyManager.shared
+        guard manager.hasStoredCredentials else {
+            setLoadErrorIfActive("Not connected to Spotify", generation: generation, source: expectedSource)
+            return
+        }
+
+        spotifyLoadTask?.cancel()
+        spotifyLoadTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            do {
+                guard self.isLoadContextActive(generation, source: expectedSource) else { return }
+                // Wait for the startup background connect and preload to settle.
+                if manager.account == nil, let connectTask = manager.serverConnectTask {
+                    await connectTask.value
+                    guard self.isLoadContextActive(generation, source: expectedSource) else { return }
+                }
+                while manager.isPreloading {
+                    try Task.checkCancellation()
+                    guard self.isLoadContextActive(generation, source: expectedSource) else { return }
+                    try await Task.sleep(nanoseconds: 100_000_000) // 100ms
+                }
+                guard manager.account != nil else {
+                    self.setLoadErrorIfActive("Not connected to Spotify", generation: generation, source: expectedSource)
+                    return
+                }
+
+                switch self.browseMode {
+                case .artists:
+                    if self.cachedSpotifyArtists.isEmpty {
+                        if manager.isContentPreloaded {
+                            self.cachedSpotifyArtists = manager.cachedFollowedArtists
+                        } else {
+                            self.cachedSpotifyArtists = try await manager.fetchFollowedArtists()
+                            guard self.isLoadContextActive(generation, source: expectedSource) else { return }
+                        }
+                    }
+                    self.buildSpotifyArtistItems()
+                case .plists:
+                    if self.cachedSpotifyPlaylists.isEmpty {
+                        if manager.isContentPreloaded && !manager.cachedPlaylists.isEmpty {
+                            self.cachedSpotifyPlaylists = manager.cachedPlaylists
+                        } else {
+                            self.cachedSpotifyPlaylists = try await manager.fetchPlaylists()
+                            guard self.isLoadContextActive(generation, source: expectedSource) else { return }
+                        }
+                    }
+                    self.buildSpotifyPlaylistItems()
+                case .search:
+                    if !self.searchQuery.isEmpty {
+                        self.spotifySearchResults = try await manager.search(query: self.searchQuery)
+                        guard self.isLoadContextActive(generation, source: expectedSource) else { return }
+                        self.buildSpotifySearchItems()
+                    } else { self.displayItems = [] }
+                case .albums, .folders, .movies, .shows, .radio, .history:
+                    self.displayItems = []
+                }
+
+                self.finishLoadIfActive(generation: generation, source: expectedSource)
+            } catch is CancellationError {
+            } catch where Task.isCancelled {
+            } catch {
+                self.setLoadErrorIfActive(error.localizedDescription, generation: generation, source: expectedSource)
+            }
+        }
+    }
+
+    private func buildSpotifyPlaylistItems() {
+        displayItems.removeAll()
+        let manager = SpotifyManager.shared
+
+        // "Liked Songs" pseudo-playlist first
+        let savedId = Self.spotifySavedTracksId
+        let savedCount = spotifyPlaylistTracks[savedId]?.count ?? manager.cachedSavedTracks.count
+        let saved = SpotifyPlaylist(id: savedId, name: "Liked Songs", description: nil,
+                                    ownerName: manager.account?.displayName,
+                                    trackCount: savedCount, imageURL: nil)
+        displayItems.append(ModernDisplayItem(id: savedId, title: saved.name,
+                                              info: savedCount > 0 ? "\(savedCount) tracks" : nil,
+                                              indentLevel: 0, hasChildren: true, type: .spotifyPlaylist(saved)))
+        if expandedSpotifyPlaylists.contains(savedId), let tracks = spotifyPlaylistTracks[savedId] {
+            for t in tracks {
+                displayItems.append(ModernDisplayItem(id: "\(savedId)-\(t.id)", title: t.title,
+                                                      info: t.formattedDuration, indentLevel: 1,
+                                                      hasChildren: false, type: .spotifyTrack(t)))
+            }
+        }
+
+        for playlist in cachedSpotifyPlaylists.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
+            displayItems.append(ModernDisplayItem(id: playlist.id, title: playlist.name,
+                                                  info: "\(playlist.trackCount) tracks", indentLevel: 0,
+                                                  hasChildren: playlist.trackCount > 0, type: .spotifyPlaylist(playlist)))
+            if expandedSpotifyPlaylists.contains(playlist.id), let tracks = spotifyPlaylistTracks[playlist.id] {
+                for t in tracks {
+                    displayItems.append(ModernDisplayItem(id: "\(playlist.id)-\(t.id)", title: t.title,
+                                                          info: t.formattedDuration, indentLevel: 1,
+                                                          hasChildren: false, type: .spotifyTrack(t)))
+                }
+            }
+        }
+    }
+
+    private func buildSpotifyArtistItems() {
+        displayItems.removeAll()
+        for artist in cachedSpotifyArtists.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
+            let info = artist.genres.isEmpty ? nil : artist.genres.prefix(2).joined(separator: ", ")
+            displayItems.append(ModernDisplayItem(id: artist.id, title: artist.name, info: info,
+                                                  indentLevel: 0, hasChildren: false, type: .spotifyArtist(artist)))
+        }
+    }
+
+    private func buildSpotifySearchItems() {
+        displayItems.removeAll()
+        guard let results = spotifySearchResults else { return }
+
+        let artists = (results.artists?.items ?? []).map(\.artist).filter { !$0.id.isEmpty }
+        if !artists.isEmpty {
+            displayItems.append(ModernDisplayItem(id: "header-artists", title: "Artists (\(artists.count))", info: nil, indentLevel: 0, hasChildren: false, type: .header))
+            for artist in artists {
+                displayItems.append(ModernDisplayItem(id: artist.id, title: artist.name, info: nil,
+                                                      indentLevel: 1, hasChildren: false, type: .spotifyArtist(artist)))
+            }
+        }
+
+        let albums = (results.albums?.items ?? []).map(\.album).filter { !$0.id.isEmpty }
+        if !albums.isEmpty {
+            displayItems.append(ModernDisplayItem(id: "header-albums", title: "Albums (\(albums.count))", info: nil, indentLevel: 0, hasChildren: false, type: .header))
+            for album in albums {
+                let info = [album.artist, album.year.map(String.init)].compactMap { $0 }.joined(separator: " • ")
+                displayItems.append(ModernDisplayItem(id: album.id, title: album.name,
+                                                      info: info.isEmpty ? nil : info,
+                                                      indentLevel: 1, hasChildren: false, type: .spotifyAlbum(album)))
+            }
+        }
+
+        let tracks = (results.tracks?.items ?? []).compactMap(\.track)
+        if !tracks.isEmpty {
+            displayItems.append(ModernDisplayItem(id: "header-tracks", title: "Tracks (\(tracks.count))", info: nil, indentLevel: 0, hasChildren: false, type: .header))
+            for track in tracks {
+                displayItems.append(ModernDisplayItem(id: track.id, title: track.title,
+                                                      info: track.formattedDuration,
+                                                      indentLevel: 1, hasChildren: false, type: .spotifyTrack(track)))
+            }
+        }
+
+        let playlists = (results.playlists?.items ?? []).map(\.playlist).filter { !$0.id.isEmpty }
+        if !playlists.isEmpty {
+            displayItems.append(ModernDisplayItem(id: "header-playlists", title: "Playlists (\(playlists.count))", info: nil, indentLevel: 0, hasChildren: false, type: .header))
+            for playlist in playlists {
+                displayItems.append(ModernDisplayItem(id: playlist.id, title: playlist.name,
+                                                      info: "\(playlist.trackCount) tracks",
+                                                      indentLevel: 1, hasChildren: playlist.trackCount > 0, type: .spotifyPlaylist(playlist)))
+            }
+        }
+    }
+
+    /// Spotify audio playback is not implemented yet (requires a librespot helper).
+    private func showSpotifyPlaybackNotice() {
+        let alert = NSAlert()
+        alert.messageText = "Spotify Playback Not Available"
+        alert.informativeText = SpotifyError.playbackNotImplemented.localizedDescription
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     // MARK: - Jellyfin Data Loading
@@ -10939,6 +11233,13 @@ class ModernLibraryBrowserView: NSView {
             case .search: buildEmbySearchItems()
             default: displayItems = []
             }
+        } else if case .spotify = currentSource {
+            switch browseMode {
+            case .artists: buildSpotifyArtistItems()
+            case .plists: buildSpotifyPlaylistItems()
+            case .search: buildSpotifySearchItems()
+            default: displayItems = []
+            }
         } else {
             switch browseMode {
             case .artists: buildArtistItems()
@@ -10987,6 +11288,7 @@ class ModernLibraryBrowserView: NSView {
         case .radioFolder(let folder): return expandedRadioFolders.contains(folder.id)
         case .youtubeChannel(let ch): return expandedYouTubeChannels.contains(ch.id)
         case .localPlaylist(let p): return expandedLocalPlaylists.contains(p.url.path)
+        case .spotifyPlaylist(let p): return expandedSpotifyPlaylists.contains(p.id)
         default: return false
         }
     }
@@ -11117,6 +11419,27 @@ class ModernLibraryBrowserView: NSView {
                     subsonicExpandTask = Task.detached { @MainActor [weak self] in
                         guard let self = self else { return }
                         do { let (_, tracks) = try await SubsonicManager.shared.serverClient?.fetchPlaylist(id: id) ?? (playlist, []); subsonicPlaylistTracks[id] = tracks; rebuildCurrentModeItems() }
+                        catch is CancellationError { } catch where Task.isCancelled { } catch { NSLog("Failed: \(error)") }
+                    }; return
+                }
+            }
+        case .spotifyPlaylist(let playlist):
+            if expandedSpotifyPlaylists.contains(playlist.id) { expandedSpotifyPlaylists.remove(playlist.id) }
+            else {
+                expandedSpotifyPlaylists.insert(playlist.id)
+                if spotifyPlaylistTracks[playlist.id] == nil {
+                    let id = playlist.id; spotifyExpandTask?.cancel()
+                    spotifyExpandTask = Task.detached { @MainActor [weak self] in
+                        guard let self = self else { return }
+                        do {
+                            let tracks: [SpotifyTrack]
+                            if id == Self.spotifySavedTracksId {
+                                tracks = try await SpotifyManager.shared.fetchSavedTracks()
+                            } else {
+                                tracks = try await SpotifyManager.shared.fetchPlaylistTracks(playlistId: id)
+                            }
+                            spotifyPlaylistTracks[id] = tracks; rebuildCurrentModeItems()
+                        }
                         catch is CancellationError { } catch where Task.isCancelled { } catch { NSLog("Failed: \(error)") }
                     }; return
                 }
@@ -11764,6 +12087,10 @@ class ModernLibraryBrowserView: NSView {
         case .localRadioStation(let r): playLocalRadioStation(r)
         case .localPlaylist(let p): playLocalPlaylist(p.url)
         case .localPlaylistTrack(let t): WindowManager.shared.audioEngine.playNow([t])
+        case .spotifyPlaylist: toggleExpand(item)
+        case .spotifyTrack: showSpotifyPlaybackNotice()
+        case .spotifyArtist: break
+        case .spotifyAlbum: break
         }
     }
 }
@@ -11861,6 +12188,10 @@ private struct ModernDisplayItem {
         case localRadioStation(LocalRadioType)
         case localPlaylist(LocalPlaylist)
         case localPlaylistTrack(Track)
+        case spotifyPlaylist(SpotifyPlaylist)
+        case spotifyTrack(SpotifyTrack)
+        case spotifyArtist(SpotifyArtist)
+        case spotifyAlbum(SpotifyAlbum)
 
         var isAlbumItem: Bool {
             switch self {

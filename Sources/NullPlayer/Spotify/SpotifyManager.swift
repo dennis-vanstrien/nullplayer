@@ -60,6 +60,12 @@ class SpotifyManager {
     /// Loading state for preload
     private(set) var isPreloading: Bool = false
 
+    /// Whether credentials are stored in the keychain (account may still be
+    /// connecting in the background at launch).
+    var hasStoredCredentials: Bool {
+        account != nil || KeychainHelper.shared.getSpotifyAccount() != nil
+    }
+
     // MARK: - Initialization
 
     private init() {
@@ -169,7 +175,7 @@ class SpotifyManager {
         }
     }
 
-    private func clearCachedContent() {
+    func clearCachedContent() {
         cachedPlaylists = []
         cachedSavedTracks = []
         cachedFollowedArtists = []
@@ -190,6 +196,22 @@ class SpotifyManager {
     func fetchPlaylistTracks(playlistId: String) async throws -> [SpotifyTrack] {
         guard let client = serverClient else { throw SpotifyError.notAuthenticated }
         return try await client.getPlaylistTracks(playlistId: playlistId)
+    }
+
+    /// Fetch the user's saved ("Liked Songs") tracks (fresh from the API)
+    func fetchSavedTracks() async throws -> [SpotifyTrack] {
+        guard let client = serverClient else { throw SpotifyError.notAuthenticated }
+        let tracks = try await client.getSavedTracks()
+        cachedSavedTracks = tracks
+        return tracks
+    }
+
+    /// Fetch the user's followed artists (fresh from the API)
+    func fetchFollowedArtists() async throws -> [SpotifyArtist] {
+        guard let client = serverClient else { throw SpotifyError.notAuthenticated }
+        let artists = try await client.getFollowedArtists()
+        cachedFollowedArtists = artists
+        return artists
     }
 
     /// Search the Spotify catalog

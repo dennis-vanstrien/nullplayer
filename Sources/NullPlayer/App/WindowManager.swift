@@ -1760,6 +1760,39 @@ class WindowManager {
         }
     }
 
+    // MARK: - Spotify
+
+    /// Show the Spotify account connect dialog (asks for a Client ID, then
+    /// runs the OAuth PKCE flow in the default browser).
+    func showSpotifyLinkSheet() {
+        let alert = NSAlert()
+        alert.messageText = "Connect Spotify Account"
+        alert.informativeText = "Enter the Client ID of your Spotify Developer Dashboard app.\n\nThe app must have the redirect URI http://127.0.0.1:8917/callback registered. Your default browser will open to authorize access.\n\nNote: Spotify support is browsing-only for now \u{2014} playback is not available yet."
+        alert.alertStyle = .informational
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.placeholderString = "Spotify Client ID"
+        field.stringValue = KeychainHelper.shared.getSpotifyAccount()?.clientId ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Connect")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let clientId = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientId.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            do {
+                try await SpotifyManager.shared.login(clientId: clientId)
+                self?.plexBrowserWindowController?.reloadData()
+            } catch {
+                let errorAlert = NSAlert()
+                errorAlert.messageText = "Spotify Connection Failed"
+                errorAlert.informativeText = error.localizedDescription
+                errorAlert.alertStyle = .warning
+                errorAlert.runModal()
+            }
+        }
+    }
+
     // MARK: - Video Player Window
 
     private var targetVideoCastDevice: CastDevice? {
