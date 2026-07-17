@@ -103,8 +103,3 @@ struct VerticalMeterView: View {
         .frame(maxWidth: .infinity)
     }
 }
-
-#Preview {
-    LevelsPaneView()
-        .frame(width: 275, height: 220)
-}
