@@ -22,7 +22,10 @@ class SpotifyServerClient {
         "user-read-private",
         "user-read-email",
         "user-follow-read",
-        "user-top-read"
+        "user-top-read",
+        "streaming",
+        "user-read-playback-state",
+        "user-modify-playback-state"
     ].joined(separator: " ")
 
     private static let apiBaseURL = URL(string: "https://api.spotify.com/v1")!
@@ -150,7 +153,8 @@ class SpotifyServerClient {
             clientId: clientId,
             accessToken: token.access_token,
             refreshToken: refreshToken,
-            expiresAt: Date().addingTimeInterval(TimeInterval(token.expires_in))
+            expiresAt: Date().addingTimeInterval(TimeInterval(token.expires_in)),
+            grantedScope: token.scope
         )
         let tempClient = SpotifyServerClient(credentials: credentials)
         let user = try await tempClient.getCurrentUser()
@@ -160,7 +164,8 @@ class SpotifyServerClient {
             clientId: clientId,
             accessToken: credentials.accessToken,
             refreshToken: credentials.refreshToken,
-            expiresAt: credentials.expiresAt
+            expiresAt: credentials.expiresAt,
+            grantedScope: credentials.grantedScope
         )
         return credentials
     }
@@ -221,6 +226,9 @@ class SpotifyServerClient {
             credentials.refreshToken = newRefresh
         }
         credentials.expiresAt = Date().addingTimeInterval(TimeInterval(token.expires_in))
+        if let scope = token.scope {
+            credentials.grantedScope = scope
+        }
         onCredentialsUpdated?(credentials)
     }
 
@@ -403,12 +411,86 @@ class SpotifyServerClient {
         return dtos.map(\.album)
     }
 
-    // MARK: - Playback (Not Implemented)
+    // MARK: - Playback (Spotify Connect)
 
-    /// Spotify does not offer raw audio via the Web API. Playback will require
-    /// a bundled librespot-based helper process (future work).
-    func getStreamURL(trackId: String) async throws -> URL {
-        throw SpotifyError.playbackNotImplemented
+    /// Space-separated scopes granted at login (nil for logins that predate playback support)
+    var grantedScope: String? { credentials.grantedScope }
+
+    /// Return a currently-valid access token, refreshing if necessary.
+    /// Used to hand a token to the librespot helper process.
+    func validAccessToken() async throws -> String {
+        try await refreshTokenIfNeeded()
+        return credentials.accessToken
+    }
+
+    /// List the user's available Spotify Connect devices
+    func getDevices() async throws -> [SpotifyDeviceDTO] {
+        try await get("me/player/devices", as: SpotifyDevicesResponseDTO.self).devices
+    }
+
+    /// Start playback of the given track URIs on a specific Connect device
+    func startPlayback(deviceId: String, uris: [String]) async throws {
+        try await sendPlayerCommand(
+            "me/player/play",
+            query: [URLQueryItem(name: "device_id", value: deviceId)],
+            body: ["uris": uris]
+        )
+    }
+
+    /// PUT a player command. Accepts 200/202/204; maps common failures to
+    /// descriptive errors (403 = no Premium, 404 = device gone).
+    private func sendPlayerCommand(_ path: String, query: [URLQueryItem], body: [String: [String]]) async throws {
+        try await refreshTokenIfNeeded()
+
+        var components = URLComponents(
+            url: Self.apiBaseURL.appendingPathComponent(path),
+            resolvingAgainstBaseURL: false
+        )!
+        if !query.isEmpty {
+            components.queryItems = query
+        }
+
+        var lastError: Error = SpotifyError.invalidResponse
+        for attempt in 0..<maxRetries {
+            var request = URLRequest(url: components.url!)
+            request.httpMethod = "PUT"
+            request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw SpotifyError.invalidResponse
+                }
+                switch http.statusCode {
+                case 200, 202, 204:
+                    return
+                case 429:
+                    let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 2.0
+                    try await Task.sleep(nanoseconds: UInt64(retryAfter * 1_000_000_000))
+                    lastError = SpotifyError.httpError(429, "rate limited")
+                case 401:
+                    credentials.expiresAt = .distantPast
+                    try await refreshTokenIfNeeded()
+                    lastError = SpotifyError.httpError(401, "unauthorized")
+                case 403:
+                    throw SpotifyError.premiumRequired
+                case 404:
+                    throw SpotifyError.connectDeviceNotFound
+                default:
+                    throw SpotifyError.httpError(http.statusCode, String(data: data, encoding: .utf8))
+                }
+            } catch let error as SpotifyError {
+                throw error
+            } catch {
+                lastError = error
+                if attempt < maxRetries - 1 {
+                    try await Task.sleep(nanoseconds: UInt64(500_000_000 * (attempt + 1)))
+                }
+            }
+        }
+        throw lastError
     }
 }
 

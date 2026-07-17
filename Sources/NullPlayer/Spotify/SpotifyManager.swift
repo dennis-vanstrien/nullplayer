@@ -4,8 +4,8 @@ import AppKit
 /// Singleton managing the linked Spotify account and cached library content.
 ///
 /// Browsing/metadata uses the official Spotify Web API (OAuth PKCE).
-/// Audio playback is NOT implemented yet — it will require a bundled
-/// librespot-based helper process in a future iteration.
+/// Audio playback uses librespot as a Spotify Connect device bridged over a
+/// loopback WAV stream (see SpotifyPlaybackEngine). Requires Spotify Premium.
 class SpotifyManager {
 
     // MARK: - Singleton
@@ -141,6 +141,7 @@ class SpotifyManager {
 
     /// Log out and remove stored credentials
     func logout() {
+        SpotifyPlaybackEngine.shared.stop()
         KeychainHelper.shared.clearSpotifyCredentials()
         serverClient = nil
         account = nil
@@ -220,12 +221,10 @@ class SpotifyManager {
         return try await client.search(query: query)
     }
 
-    // MARK: - Playback (Not Implemented)
+    // MARK: - Playback
 
-    /// Placeholder — Spotify audio playback requires a librespot-based helper
-    /// process which is not implemented yet.
-    func streamURL(for track: SpotifyTrack) async throws -> URL {
-        guard let client = serverClient else { throw SpotifyError.notAuthenticated }
-        return try await client.getStreamURL(trackId: track.id)
+    /// Play a Spotify track via the librespot-based playback engine.
+    func playTrack(_ track: SpotifyTrack) async throws {
+        try await SpotifyPlaybackEngine.shared.playTrack(track)
     }
 }

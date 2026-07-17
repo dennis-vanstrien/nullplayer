@@ -18,6 +18,7 @@ struct SpotifyAccountCredentials: Codable {
     var accessToken: String
     var refreshToken: String
     var expiresAt: Date
+    var grantedScope: String?   // space-separated scopes granted at login (nil for pre-playback logins)
 
     var isExpired: Bool {
         Date() >= expiresAt.addingTimeInterval(-60)  // refresh 1 min early
@@ -223,6 +224,18 @@ struct SpotifyTokenResponseDTO: Decodable {
     let scope: String?
 }
 
+// MARK: - Player DTOs
+
+struct SpotifyDevicesResponseDTO: Decodable {
+    let devices: [SpotifyDeviceDTO]
+}
+
+struct SpotifyDeviceDTO: Decodable {
+    let id: String?
+    let name: String
+    let is_active: Bool?
+}
+
 // MARK: - Errors
 
 enum SpotifyError: LocalizedError {
@@ -231,7 +244,11 @@ enum SpotifyError: LocalizedError {
     case tokenRefreshFailed
     case invalidResponse
     case httpError(Int, String?)
-    case playbackNotImplemented
+    case premiumRequired
+    case playbackAuthorizationMissing
+    case librespotNotFound
+    case connectDeviceNotFound
+    case librespotFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -245,8 +262,16 @@ enum SpotifyError: LocalizedError {
             return "Invalid response from Spotify"
         case .httpError(let code, let message):
             return "Spotify API error \(code)\(message.map { ": \($0)" } ?? "")"
-        case .playbackNotImplemented:
-            return "Spotify playback is not implemented yet — browsing only"
+        case .premiumRequired:
+            return "Spotify playback requires a Spotify Premium subscription"
+        case .playbackAuthorizationMissing:
+            return "Playback permissions are missing for this Spotify login. Log out of Spotify in the library browser and reconnect your account."
+        case .librespotNotFound:
+            return "librespot was not found. Install it with: brew install librespot"
+        case .connectDeviceNotFound:
+            return "NullPlayer's Spotify Connect device did not appear \u{2014} see log for details"
+        case .librespotFailed(let detail):
+            return "Spotify playback helper failed: \(detail)"
         }
     }
 }

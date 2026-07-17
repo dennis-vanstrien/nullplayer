@@ -5577,8 +5577,11 @@ class ModernLibraryBrowserView: NSView {
             playNextItem.target = self; playNextItem.representedObject = track; menu.addItem(playNextItem)
             let queueItem = NSMenuItem(title: "Add to Queue", action: #selector(contextMenuAddPlaylistTrackToQueue(_:)), keyEquivalent: "")
             queueItem.target = self; queueItem.representedObject = track; menu.addItem(queueItem)
-        case .spotifyPlaylist, .spotifyTrack, .spotifyArtist, .spotifyAlbum:
-            let noticeItem = NSMenuItem(title: "Spotify playback is not available yet", action: nil, keyEquivalent: "")
+        case .spotifyTrack(let track):
+            let playItem = NSMenuItem(title: "Play", action: #selector(contextMenuPlaySpotifyTrack(_:)), keyEquivalent: "")
+            playItem.target = self; playItem.representedObject = track; menu.addItem(playItem)
+        case .spotifyPlaylist, .spotifyArtist, .spotifyAlbum:
+            let noticeItem = NSMenuItem(title: "Playback of Spotify playlists/albums/artists is not available yet", action: nil, keyEquivalent: "")
             noticeItem.isEnabled = false
             menu.addItem(noticeItem)
         case .header: return
@@ -6057,6 +6060,10 @@ class ModernLibraryBrowserView: NSView {
     @objc private func contextMenuPlayPlaylistTrack(_ sender: NSMenuItem) {
         guard let track = sender.representedObject as? Track else { return }
         WindowManager.shared.audioEngine.playNow([track])
+    }
+    @objc private func contextMenuPlaySpotifyTrack(_ sender: NSMenuItem) {
+        guard let track = sender.representedObject as? SpotifyTrack else { return }
+        playSpotifyTrack(track)
     }
     @objc private func contextMenuAddLocalTrackToPlaylist(_ sender: NSMenuItem) {
         guard let track = sender.representedObject as? LibraryTrack else { return }
@@ -9386,14 +9393,23 @@ class ModernLibraryBrowserView: NSView {
         }
     }
 
-    /// Spotify audio playback is not implemented yet (requires a librespot helper).
-    private func showSpotifyPlaybackNotice() {
-        let alert = NSAlert()
-        alert.messageText = "Spotify Playback Not Available"
-        alert.informativeText = SpotifyError.playbackNotImplemented.localizedDescription
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+    /// Play a Spotify track via the librespot-based playback engine.
+    /// Errors (no Premium, missing scopes, no librespot, ...) surface as alerts.
+    private func playSpotifyTrack(_ track: SpotifyTrack) {
+        Task.detached { @MainActor [weak self] in
+            do {
+                try await SpotifyManager.shared.playTrack(track)
+            } catch {
+                guard self != nil else { return }
+                NSLog("Spotify playback failed: %@", error.localizedDescription)
+                let alert = NSAlert()
+                alert.messageText = "Spotify Playback Failed"
+                alert.informativeText = error.localizedDescription
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            }
+        }
     }
 
     // MARK: - Jellyfin Data Loading
@@ -12088,7 +12104,7 @@ class ModernLibraryBrowserView: NSView {
         case .localPlaylist(let p): playLocalPlaylist(p.url)
         case .localPlaylistTrack(let t): WindowManager.shared.audioEngine.playNow([t])
         case .spotifyPlaylist: toggleExpand(item)
-        case .spotifyTrack: showSpotifyPlaybackNotice()
+        case .spotifyTrack(let t): playSpotifyTrack(t)
         case .spotifyArtist: break
         case .spotifyAlbum: break
         }

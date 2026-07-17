@@ -49,13 +49,16 @@ A Spotify source follows the same shape, split into two layers:
 1. **Browsing** — `SpotifyManager` + `SpotifyServerClient`: official Web API with OAuth PKCE (fully
    legitimate) for playlists / saved tracks / followed artists / search / artwork. **This part is done
    (see below).**
-2. **Playback** — a small bundled Rust helper (built from `librespot` crates, same idea as `spotty`)
-   that NullPlayer spawns as a subprocess, tells "play `spotify:track:...`" over a local pipe, reads
-   back raw PCM, feeds it into a ring buffer the same way `CTripexCore/HostAudioSource` already does
-   for the Tripex visualizer (so EQ/spectrum comes for free). Casting onward to Sonos/Chromecast/DLNA
+2. **Playback** — librespot (installed via Homebrew, spawned as a subprocess) acting as a Spotify
+   Connect device named "NullPlayer". NullPlayer commands playback via the Web API
+   (`PUT /me/player/play?device_id=...`), librespot writes raw S16LE PCM to stdout (`--backend pipe`),
+   and a loopback HTTP bridge (`SpotifyPlaybackEngine`, 127.0.0.1:8919) wraps that PCM in an endless
+   WAV stream that the existing `StreamingAudioPlayer` plays like any radio stream (EQ/spectrum for
+   free). Track-end is detected via librespot's `--onevent` hook curling back to the bridge, which
+   ends the WAV body so the player advances naturally. Casting onward to Sonos/Chromecast/DLNA
    is the hardest remaining piece (needs live-transcoding through the existing embedded HTTP server)
-   but is not fundamentally blocked. **This part is NOT started — currently stubbed with
-   `SpotifyError.playbackNotImplemented`.**
+   but is not fundamentally blocked. **This part is DONE (see below); requires Spotify Premium and
+   `brew install librespot`.**
 
 ### Legal / practical facts (eyes open)
 
@@ -83,7 +86,8 @@ A Spotify source follows the same shape, split into two layers:
      - [Sources/NullPlayer/Spotify/SpotifyServerClient.swift](../Sources/NullPlayer/Spotify/SpotifyServerClient.swift)
      - `KeychainHelper` Spotify section (token storage)
      - OAuth PKCE flow, redirect URI `http://127.0.0.1:8917/callback`
-     - Playback intentionally stubbed: throws `SpotifyError.playbackNotImplemented`
+     - Playback was initially stubbed (`SpotifyError.playbackNotImplemented`) — since replaced by
+       the librespot bridge (step 3 below)
   2. `b5881f6` — Removed the only `#Preview` macro block (in `LevelsPaneView.swift`) — required
      because this machine only has Xcode Command Line Tools (no full Xcode), and `#Preview` macros
      fail to build without it.
@@ -104,17 +108,28 @@ A Spotify source follows the same shape, split into two layers:
   tracks / followed artists / search browsing, refresh, expand via `Task.detached`), plus a
   Libraries ▸ Spotify menu in `ContextMenuBuilder` (connect / status / show in browser / refresh /
   sign out) and a `showSpotifyLinkSheet()` Client-ID prompt in `WindowManager`. Playback attempts
-  show a "not available yet" notice instead of playing. Modern UI only; classic UI untouched.
+  originally showed a "not available yet" notice — now play for real via step 3. Modern UI only;
+  classic UI untouched.
 
 ## What's next (in the order they were proposed, pick up here)
 
 1. ~~**Push the branch**~~ — done (`origin/spotify-source`).
 2. ~~**UI wiring**~~ — done (commit `ca8e718`, see above).
-3. **Playback (the big piece)**: build/bundle a `librespot`-based Rust helper (same architecture as
-   `michaelherger/spotty`) that NullPlayer spawns as a subprocess, sends "play
-   `spotify:track:...`" over a local pipe, and reads back raw PCM into the existing
-   `CTripexCore/HostAudioSource` ring-buffer pipeline (gets EQ/spectrum visualizer support for free).
-   Replaces the current `SpotifyError.playbackNotImplemented` stub.
+3. ~~**Playback (the big piece)**~~ — done. Implemented as `SpotifyPlaybackEngine`
+   ([Sources/NullPlayer/Spotify/SpotifyPlaybackEngine.swift](../Sources/NullPlayer/Spotify/SpotifyPlaybackEngine.swift)):
+   spawns `librespot` (found in the app bundle, `/opt/homebrew/bin`, or `/usr/local/bin`) as a
+   Spotify Connect device with `--backend pipe`, serves the PCM as an endless WAV over a loopback
+   FlyingFox server on `127.0.0.1:8919`, and plays that URL through the existing streaming pipeline.
+   Commands go through the Web API (`startPlayback(deviceId:uris:)` in `SpotifyServerClient`), which
+   required adding the `streaming` / `user-read-playback-state` / `user-modify-playback-state` OAuth
+   scopes (existing logins must sign out and reconnect — surfaced as
+   `SpotifyError.playbackAuthorizationMissing`). Track-end uses librespot's `--onevent` script
+   curling `GET /librespot-event`. Requires Spotify Premium (`SpotifyError.premiumRequired`) and
+   `brew install librespot` (`SpotifyError.librespotNotFound`). Double-click and context-menu "Play"
+   on Spotify tracks in the modern library browser now play for real.
+   Caveat (unverified): librespot may reject Web-API dashboard tokens for its session auth
+   ("Bad credentials") — stderr tail is surfaced via `SpotifyError.librespotFailed`; fallback plan
+   is librespot's `--enable-oauth` flow.
 4. **(Later / not yet scoped)** Casting Spotify audio onward to Sonos/Chromecast/DLNA — needs
    live-transcoding through the existing embedded HTTP server. Flagged as the hardest remaining piece,
    not fundamentally blocked, no design work done yet.
